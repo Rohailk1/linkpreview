@@ -1,0 +1,11 @@
+{
+  "name": "linkpreview-server",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "vercel dev"
+  },
+  "dependencies": {
+    "node-html-parser": "^6.1.13"
+  }
+}
