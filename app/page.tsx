@@ -10,14 +10,20 @@ export default function HomePage() {
 
   async function createInspection() {
     setCreating(true);
-    const res = await fetch('/api/inspections', { method: 'POST' });
-    if (!res.ok) {
+    try {
+      const res = await fetch('/api/inspections', { method: 'POST' });
+      if (!res.ok) {
+        const body = await res.text();
+        setCreating(false);
+        alert(`Could not create inspection (HTTP ${res.status}). ${body.slice(0, 200)}`);
+        return;
+      }
+      const { id } = await res.json();
+      router.push(`/i/${id}`);
+    } catch (err) {
       setCreating(false);
-      alert('Could not create inspection. Check Supabase is configured.');
-      return;
+      alert(`Network error: ${(err as Error).message}`);
     }
-    const { id } = await res.json();
-    router.push(`/i/${id}`);
   }
 
   return (
@@ -53,7 +59,7 @@ export default function HomePage() {
       </section>
 
       <footer className="px-6 py-8 text-xs text-ink-muted text-center">
-        Built with Next.js + Supabase
+        Built with Next.js + Vercel Blob
       </footer>
     </main>
   );
