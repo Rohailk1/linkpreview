@@ -8,12 +8,13 @@ import { PhotoUpload } from './PhotoUpload';
 
 type Props = {
   item: InspectionItem;
+  inspectionId: string;
   knownRooms: string[];
   onPatch: (patch: Partial<InspectionItem>) => void;
   onDelete: () => void;
 };
 
-export function ItemRow({ item, knownRooms, onPatch, onDelete }: Props) {
+export function ItemRow({ item, inspectionId, knownRooms, onPatch, onDelete }: Props) {
   const [open, setOpen] = useState(!item.name);
   const meta = conditionMeta(item.condition);
 
@@ -74,6 +75,7 @@ export function ItemRow({ item, knownRooms, onPatch, onDelete }: Props) {
             photos={item.photos}
             onChange={(photos) => onPatch({ photos })}
             itemId={item.id}
+            inspectionId={inspectionId}
           />
 
           <div className="flex justify-end pt-1">

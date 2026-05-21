@@ -3,131 +3,152 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, ChevronLeft } from 'lucide-react';
 import Link from 'next/link';
-import { createClient } from '@/lib/supabase/client';
 import type { Condition, Inspection, InspectionItem } from '@/lib/types';
 import { ItemRow } from './ItemRow';
 import { FilterBar } from './FilterBar';
 import { ShareButton } from './ShareButton';
 import { ExportButton } from './ExportButton';
 
-type Props = {
-  inspection: Inspection;
-  initialItems: InspectionItem[];
-};
+const POLL_INTERVAL_MS = 3500;
 
-export function InspectionView({ inspection, initialItems }: Props) {
-  const [title, setTitle] = useState(inspection.title);
-  const [address, setAddress] = useState(inspection.address);
-  const [items, setItems] = useState<InspectionItem[]>(initialItems);
-  const [roomFilter, setRoomFilter] = useState<string>('');
+export function InspectionView({ initial }: { initial: Inspection }) {
+  const [title, setTitle] = useState(initial.title);
+  const [address, setAddress] = useState(initial.address);
+  const [items, setItems] = useState<InspectionItem[]>(initial.items);
+  const [roomFilter, setRoomFilter] = useState('');
   const [conditionFilter, setConditionFilter] = useState<'' | Condition>('');
   const [adding, setAdding] = useState(false);
 
+  // Track items the user is actively editing so we don't clobber on poll.
+  const dirtyIds = useRef<Set<string>>(new Set());
+  const headerDirty = useRef<{ title: boolean; address: boolean }>({ title: false, address: false });
   const headerSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const supabase = useMemo(() => createClient(), []);
 
-  // Realtime sync of items + inspection header
+  // Polling reconcile
   useEffect(() => {
-    const channel = supabase
-      .channel(`inspection-${inspection.id}`)
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'inspection_items', filter: `inspection_id=eq.${inspection.id}` },
-        (payload) => {
-          setItems((prev) => {
-            if (payload.eventType === 'INSERT') {
-              const row = payload.new as InspectionItem;
-              if (prev.some((i) => i.id === row.id)) return prev;
-              return [...prev, row].sort((a, b) => a.position - b.position);
-            }
-            if (payload.eventType === 'UPDATE') {
-              const row = payload.new as InspectionItem;
-              return prev.map((i) => (i.id === row.id ? row : i)).sort((a, b) => a.position - b.position);
-            }
-            if (payload.eventType === 'DELETE') {
-              const row = payload.old as InspectionItem;
-              return prev.filter((i) => i.id !== row.id);
-            }
-            return prev;
-          });
-        },
-      )
-      .on(
-        'postgres_changes',
-        { event: 'UPDATE', schema: 'public', table: 'inspections', filter: `id=eq.${inspection.id}` },
-        (payload) => {
-          const row = payload.new as Inspection;
-          setTitle((t) => (t === row.title ? t : row.title));
-          setAddress((a) => (a === row.address ? a : row.address));
-        },
-      )
-      .subscribe();
+    let alive = true;
+    async function poll() {
+      try {
+        const res = await fetch(`/api/inspections/${initial.id}`, { cache: 'no-store' });
+        if (!res.ok || !alive) return;
+        const server = (await res.json()) as Inspection;
 
+        // Header fields: only adopt server value if user isn't actively editing.
+        if (!headerDirty.current.title) setTitle((cur) => (cur === server.title ? cur : server.title));
+        if (!headerDirty.current.address) setAddress((cur) => (cur === server.address ? cur : server.address));
+
+        // Items: merge — for each server item, replace local copy unless it's dirty.
+        setItems((local) => {
+          const localById = new Map(local.map((i) => [i.id, i]));
+          const merged: InspectionItem[] = [];
+          for (const s of server.items) {
+            const l = localById.get(s.id);
+            if (l && dirtyIds.current.has(s.id)) {
+              merged.push(l);
+            } else {
+              merged.push(s);
+            }
+          }
+          // Include any local-only optimistic items (e.g. tmp-) that haven't reached server yet.
+          for (const l of local) {
+            if (!merged.some((m) => m.id === l.id)) merged.push(l);
+          }
+          merged.sort((a, b) => a.position - b.position);
+          return merged;
+        });
+      } catch {
+        // Ignore transient errors
+      }
+    }
+    const t = setInterval(poll, POLL_INTERVAL_MS);
     return () => {
-      supabase.removeChannel(channel);
+      alive = false;
+      clearInterval(t);
     };
-  }, [supabase, inspection.id]);
+  }, [initial.id]);
 
-  // Debounced save for header
   const saveHeader = useCallback(
     (patch: { title?: string; address?: string }) => {
+      if (patch.title !== undefined) headerDirty.current.title = true;
+      if (patch.address !== undefined) headerDirty.current.address = true;
       if (headerSaveTimer.current) clearTimeout(headerSaveTimer.current);
-      headerSaveTimer.current = setTimeout(() => {
-        fetch(`/api/inspections/${inspection.id}`, {
-          method: 'PATCH',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(patch),
-        }).catch(() => {});
-      }, 400);
+      headerSaveTimer.current = setTimeout(async () => {
+        try {
+          await fetch(`/api/inspections/${initial.id}`, {
+            method: 'PATCH',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(patch),
+          });
+        } finally {
+          headerDirty.current.title = false;
+          headerDirty.current.address = false;
+        }
+      }, 500);
     },
-    [inspection.id],
+    [initial.id],
   );
 
   async function addItem() {
     setAdding(true);
+    const tmpId = `tmp-${Date.now()}`;
+    const now = new Date().toISOString();
     const optimistic: InspectionItem = {
-      id: `tmp-${Date.now()}`,
-      inspection_id: inspection.id,
+      id: tmpId,
       room: roomFilter || '',
       name: '',
       condition: 'good',
       notes: '',
       photos: [],
       position: (items.at(-1)?.position ?? 0) + 1,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      created_at: now,
+      updated_at: now,
     };
     setItems((prev) => [...prev, optimistic]);
+    dirtyIds.current.add(tmpId);
     try {
-      const res = await fetch('/api/items', {
+      const res = await fetch(`/api/inspections/${initial.id}/items`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          inspection_id: inspection.id,
-          room: optimistic.room,
-        }),
+        body: JSON.stringify({ room: optimistic.room }),
       });
       const created = (await res.json()) as InspectionItem;
-      setItems((prev) => prev.map((i) => (i.id === optimistic.id ? created : i)));
+      setItems((prev) => prev.map((i) => (i.id === tmpId ? created : i)));
+      dirtyIds.current.delete(tmpId);
     } catch {
-      setItems((prev) => prev.filter((i) => i.id !== optimistic.id));
+      setItems((prev) => prev.filter((i) => i.id !== tmpId));
+      dirtyIds.current.delete(tmpId);
     } finally {
       setAdding(false);
     }
   }
 
+  // Per-item debounced PATCH
+  const patchTimers = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
   function patchItem(id: string, patch: Partial<InspectionItem>) {
     setItems((prev) => prev.map((i) => (i.id === id ? { ...i, ...patch } : i)));
-    fetch(`/api/items/${id}`, {
-      method: 'PATCH',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(patch),
-    }).catch(() => {});
+    if (id.startsWith('tmp-')) return; // wait for server to assign id
+    dirtyIds.current.add(id);
+    const existing = patchTimers.current.get(id);
+    if (existing) clearTimeout(existing);
+    const t = setTimeout(async () => {
+      try {
+        await fetch(`/api/inspections/${initial.id}/items/${id}`, {
+          method: 'PATCH',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+      } finally {
+        dirtyIds.current.delete(id);
+      }
+    }, 450);
+    patchTimers.current.set(id, t);
   }
 
   function deleteItem(id: string) {
     setItems((prev) => prev.filter((i) => i.id !== id));
-    fetch(`/api/items/${id}`, { method: 'DELETE' }).catch(() => {});
+    if (id.startsWith('tmp-')) return;
+    fetch(`/api/inspections/${initial.id}/items/${id}`, { method: 'DELETE' }).catch(() => {});
   }
 
   const rooms = useMemo(() => {
@@ -135,13 +156,15 @@ export function InspectionView({ inspection, initialItems }: Props) {
     return Array.from(set).sort();
   }, [items]);
 
-  const visible = useMemo(() => {
-    return items.filter(
-      (i) =>
-        (roomFilter === '' || i.room === roomFilter) &&
-        (conditionFilter === '' || i.condition === conditionFilter),
-    );
-  }, [items, roomFilter, conditionFilter]);
+  const visible = useMemo(
+    () =>
+      items.filter(
+        (i) =>
+          (roomFilter === '' || i.room === roomFilter) &&
+          (conditionFilter === '' || i.condition === conditionFilter),
+      ),
+    [items, roomFilter, conditionFilter],
+  );
 
   return (
     <main className="min-h-dvh max-w-2xl mx-auto pb-32">
@@ -152,7 +175,7 @@ export function InspectionView({ inspection, initialItems }: Props) {
         </Link>
         <div className="flex items-center gap-2">
           <ShareButton />
-          <ExportButton inspection={{ ...inspection, title, address }} items={items} />
+          <ExportButton inspection={{ ...initial, title, address, items }} />
         </div>
       </header>
 
@@ -164,7 +187,7 @@ export function InspectionView({ inspection, initialItems }: Props) {
             saveHeader({ title: e.target.value });
           }}
           placeholder="Untitled inspection"
-          className="w-full text-3xl font-semibold tracking-tight text-ink placeholder:text-ink-muted/50 focus:outline-none"
+          className="w-full text-3xl font-semibold tracking-tight text-ink placeholder:text-ink-muted/50 focus:outline-none bg-transparent"
         />
         <input
           value={address}
@@ -173,7 +196,7 @@ export function InspectionView({ inspection, initialItems }: Props) {
             saveHeader({ address: e.target.value });
           }}
           placeholder="Unit address"
-          className="mt-1 w-full text-base text-ink-muted placeholder:text-ink-muted/50 focus:outline-none"
+          className="mt-1 w-full text-base text-ink-muted placeholder:text-ink-muted/50 focus:outline-none bg-transparent"
         />
       </section>
 
@@ -191,6 +214,7 @@ export function InspectionView({ inspection, initialItems }: Props) {
           <ItemRow
             key={item.id}
             item={item}
+            inspectionId={initial.id}
             knownRooms={rooms}
             onPatch={(patch) => patchItem(item.id, patch)}
             onDelete={() => deleteItem(item.id)}

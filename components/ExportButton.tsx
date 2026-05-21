@@ -2,14 +2,14 @@
 
 import { useState } from 'react';
 import { Download, FileDown, ImageOff, Image as ImageIcon, X } from 'lucide-react';
-import type { Inspection, InspectionItem } from '@/lib/types';
+import type { Inspection } from '@/lib/types';
 
 type Props = {
   inspection: Inspection;
-  items: InspectionItem[];
 };
 
-export function ExportButton({ inspection, items }: Props) {
+export function ExportButton({ inspection }: Props) {
+  const items = inspection.items;
   const [open, setOpen] = useState(false);
   const [includePhotos, setIncludePhotos] = useState(true);
   const [busy, setBusy] = useState(false);

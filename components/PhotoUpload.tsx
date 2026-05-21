@@ -2,35 +2,36 @@
 
 import { useRef, useState } from 'react';
 import { Camera, X } from 'lucide-react';
-import { createClient } from '@/lib/supabase/client';
+import { upload } from '@vercel/blob/client';
 
 type Props = {
   photos: string[];
   onChange: (photos: string[]) => void;
   itemId: string;
+  inspectionId: string;
 };
 
-export function PhotoUpload({ photos, onChange, itemId }: Props) {
+export function PhotoUpload({ photos, onChange, itemId, inspectionId }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
   const [uploading, setUploading] = useState(false);
 
   async function handleFiles(files: FileList | null) {
     if (!files || files.length === 0) return;
     setUploading(true);
-    const supabase = createClient();
     const uploaded: string[] = [];
     for (const file of Array.from(files)) {
-      const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
-      const path = `${itemId}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
-      const { error } = await supabase.storage
-        .from('inspection-photos')
-        .upload(path, file, { contentType: file.type, upsert: false });
-      if (error) {
-        console.error(error);
-        continue;
+      try {
+        const ext = file.name.split('.').pop()?.toLowerCase() || 'jpg';
+        const pathname = `photos/${inspectionId}/${itemId}/${Date.now()}.${ext}`;
+        const blob = await upload(pathname, file, {
+          access: 'public',
+          handleUploadUrl: '/api/photos',
+          contentType: file.type || 'image/jpeg',
+        });
+        uploaded.push(blob.url);
+      } catch (err) {
+        console.error(err);
       }
-      const { data } = supabase.storage.from('inspection-photos').getPublicUrl(path);
-      uploaded.push(data.publicUrl);
     }
     onChange([...photos, ...uploaded]);
     setUploading(false);
